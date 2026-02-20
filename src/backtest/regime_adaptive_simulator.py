@@ -58,6 +58,7 @@ class RegimeBacktestResult:
     bearish_confirmed_days: int  # Days with price < SMA200 AND momentum < 0
     bearish_confirmed_5d_days: int  # Days with bearish condition persisting for 5 days
     bearish_confirmed_multiscale_days: int  # Days with dual momentum (20d + 126d) + 5-day persistence
+    bull_confirmed_20d_days: int  # Days with confirmed bull (price > SMA200, both momentums > 0, 20-day persistence)
     
     # Metadata
     start_date: str
@@ -82,11 +83,13 @@ class RegimeAdaptiveSimulator:
     VIX_STRESS_THRESHOLD = 35.0
     STRESS_EXPOSURE = 0.5
     BULL_EXPOSURE = 1.0
+    BULL_CONFIRMED_EXPOSURE = 1.1
     BEAR_EXPOSURE = 0.7
     SMA_WINDOW = 200
     MOMENTUM_WINDOW = 20
     MOMENTUM_WINDOW_LONG = 126
     PERSISTENCE_WINDOW = 5
+    BULL_PERSISTENCE_WINDOW = 20
     
     def __init__(self):
         self.spy_ticker = "^GSPC"
@@ -140,6 +143,7 @@ class RegimeAdaptiveSimulator:
         bearish_confirmed = self._count_bearish_confirmed_days(aligned_data)
         bearish_confirmed_5d = self._count_bearish_confirmed_5d_days(aligned_data)
         bearish_confirmed_multiscale = self._count_bearish_confirmed_multiscale_days(aligned_data)
+        bull_confirmed_20d = self._count_bull_confirmed_20d_days(aligned_data)
         
         # Extract metadata
         start_date = aligned_data[0]['date']
@@ -185,6 +189,7 @@ class RegimeAdaptiveSimulator:
             bearish_confirmed_days=bearish_confirmed,
             bearish_confirmed_5d_days=bearish_confirmed_5d,
             bearish_confirmed_multiscale_days=bearish_confirmed_multiscale,
+            bull_confirmed_20d_days=bull_confirmed_20d,
             
             # Metadata
             start_date=start_date,
@@ -301,7 +306,7 @@ class RegimeAdaptiveSimulator:
                 curr_price = aligned_data[i]['spy_close']
                 aligned_data[i]['momentum_126'] = (curr_price - price_126_days_ago) / price_126_days_ago
         
-        # Second pass: Calculate raw bearish condition (multi-scale)
+        # Second pass: Calculate raw bearish and bull conditions (multi-scale)
         for i in range(len(aligned_data)):
             price = aligned_data[i]['spy_close']
             sma200 = aligned_data[i]['sma200']
@@ -314,9 +319,17 @@ class RegimeAdaptiveSimulator:
                 momentum_20 < 0 and 
                 momentum_126 < 0
             )
+            
+            # Raw bull condition: price > SMA200 AND momentum_20 > 0 AND momentum_126 > 0
+            aligned_data[i]['bull_raw'] = (
+                price > sma200 and
+                momentum_20 > 0 and
+                momentum_126 > 0
+            )
         
-        # Third pass: Calculate 5-day rolling confirmed bearish condition
+        # Third pass: Calculate 5-day rolling confirmed bearish condition and 10-day bull condition
         for i in range(len(aligned_data)):
+            # Bearish 5-day confirmation
             if i < self.PERSISTENCE_WINDOW - 1:
                 # Not enough history for 5-day window
                 aligned_data[i]['bearish_confirmed_5d'] = False
@@ -328,6 +341,19 @@ class RegimeAdaptiveSimulator:
                     for j in range(window_start, i + 1)
                 )
                 aligned_data[i]['bearish_confirmed_5d'] = all_bearish
+            
+            # Bull 10-day confirmation
+            if i < self.BULL_PERSISTENCE_WINDOW - 1:
+                # Not enough history for 20-day window
+                aligned_data[i]['bull_confirmed_20d'] = False
+            else:
+                # Check if all 20 previous days were bullish
+                window_start = i - self.BULL_PERSISTENCE_WINDOW + 1
+                all_bull = all(
+                    aligned_data[j]['bull_raw']
+                    for j in range(window_start, i + 1)
+                )
+                aligned_data[i]['bull_confirmed_20d'] = all_bull
         
         # Fourth pass: Build exposures and calculate daily returns
         for i in range(len(aligned_data)):
@@ -345,12 +371,14 @@ class RegimeAdaptiveSimulator:
                 price_prev = aligned_data[i-1]['spy_close']
                 sma200_prev = aligned_data[i-1]['sma200']
                 bearish_confirmed_prev = aligned_data[i-1]['bearish_confirmed_5d']
+                bull_confirmed_prev = aligned_data[i-1]['bull_confirmed_20d']
             else:
                 # First day: use same-day values (no previous day available)
                 vix_prev = aligned_data[i]['vix']
                 price_prev = aligned_data[i]['spy_close']
                 sma200_prev = aligned_data[i]['sma200']
                 bearish_confirmed_prev = aligned_data[i]['bearish_confirmed_5d']
+                bull_confirmed_prev = aligned_data[i]['bull_confirmed_20d']
             
             # Strategy 1: Benchmark (always 1.0)
             aligned_data[i]['exposure_benchmark'] = 1.0
@@ -361,10 +389,13 @@ class RegimeAdaptiveSimulator:
             else:
                 aligned_data[i]['exposure_vix'] = 1.0
             
-            # Strategy 3: Regime Adaptive (VIX + SMA200 + Multi-scale Momentum + 5-day persistence)
+            # Strategy 3: Regime Adaptive (VIX + SMA200 + Multi-scale Momentum + Conviction Scaling)
             if vix_prev > self.VIX_STRESS_THRESHOLD:
                 # Stress regime: reduce exposure
                 aligned_data[i]['exposure_regime'] = self.STRESS_EXPOSURE
+            elif bull_confirmed_prev:
+                # Confirmed strong bull (20-day persistence): light overweight
+                aligned_data[i]['exposure_regime'] = self.BULL_CONFIRMED_EXPOSURE
             elif price_prev > sma200_prev:
                 # Bull regime: full exposure
                 aligned_data[i]['exposure_regime'] = self.BULL_EXPOSURE
@@ -473,6 +504,14 @@ class RegimeAdaptiveSimulator:
                 count += 1
         return count
     
+    def _count_bull_confirmed_20d_days(self, aligned_data: List[Dict]) -> int:
+        """Count days where bull condition (price > SMA200, both momentums > 0) persisted for 20 days"""
+        count = 0
+        for d in aligned_data:
+            if d.get('bull_confirmed_20d', False):
+                count += 1
+        return count
+    
     def format_results(self, result: RegimeBacktestResult) -> str:
         """
         Format backtest results for display.
@@ -530,6 +569,7 @@ class RegimeAdaptiveSimulator:
         output.append(f"🐻 Bearish Confirmed Days: {result.bearish_confirmed_days} ({result.bearish_confirmed_days/result.total_days*100:.1f}%)")
         output.append(f"⏱️  5-Day Confirmed Days: {result.bearish_confirmed_5d_days} ({result.bearish_confirmed_5d_days/result.total_days*100:.1f}%)")
         output.append(f"🔬 Multi-Scale Confirmed: {result.bearish_confirmed_multiscale_days} ({result.bearish_confirmed_multiscale_days/result.total_days*100:.1f}%)")
+        output.append(f"🚀 Bull Confirmed (1.1x): {result.bull_confirmed_20d_days} ({result.bull_confirmed_20d_days/result.total_days*100:.1f}%)")
         
         output.append(f"\n{'='*80}")
         output.append(f"COMPARISON vs BENCHMARK")
