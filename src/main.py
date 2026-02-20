@@ -26,6 +26,9 @@ from src.data import MarketDataProvider, MarketSnapshot
 from src.metrics import MetricsEngine, SystemMetrics
 from src.backtest import StressSimulator, BacktestResult
 from src.backtest.regime_adaptive_simulator import RegimeAdaptiveSimulator, RegimeBacktestResult
+from src.backtest.probabilistic_engine import ProbabilisticSimulator, ProbabilisticBacktestResult
+from src.backtest.probabilistic_engine.robustness_tests import run_robustness_validation
+from src.backtest.multi_asset import MultiAssetSimulator, MultiAssetBacktestResult
 
 
 def convert_snapshot_to_agent_input(
@@ -350,6 +353,45 @@ def main():
         default=10,
         help="Number of years for regime backtest (default: 10)"
     )
+    parser.add_argument(
+        "--probabilistic-backtest",
+        action="store_true",
+        help="Run probabilistic multi-agent backtest (continuous exposure) and exit"
+    )
+    parser.add_argument(
+        "--probabilistic-years",
+        type=int,
+        default=10,
+        help="Number of years for probabilistic backtest (default: 10)"
+    )
+    parser.add_argument(
+        "--probabilistic-robustness",
+        action="store_true",
+        help="Run robustness validation with rolling subperiods and exit"
+    )
+    parser.add_argument(
+        "--robustness-years",
+        type=int,
+        default=10,
+        help="Total years for robustness test (default: 10)"
+    )
+    parser.add_argument(
+        "--robustness-window",
+        type=int,
+        default=5,
+        help="Window size in years for rolling subperiods (default: 5)"
+    )
+    parser.add_argument(
+        "--multi-asset-backtest",
+        action="store_true",
+        help="Run multi-asset allocation backtest (SPY, QQQ, TLT, GLD) and exit"
+    )
+    parser.add_argument(
+        "--multi-asset-years",
+        type=int,
+        default=10,
+        help="Number of years for multi-asset backtest (default: 10)"
+    )
     args = parser.parse_args()
     
     # If --regime-backtest flag, run regime adaptive simulation and exit
@@ -369,6 +411,73 @@ def main():
             return
         except Exception as e:
             print(f"❌ Unexpected error running regime backtest: {e}")
+            import traceback
+            traceback.print_exc()
+            return
+    
+    # If --probabilistic-backtest flag, run probabilistic multi-agent simulation and exit
+    if args.probabilistic_backtest:
+        print("🔬 Starting probabilistic multi-agent backtest (continuous exposure)...")
+        print(f"Fetching {args.probabilistic_years} years of data (this may take 10-30 seconds)")
+        print()
+        try:
+            simulator = ProbabilisticSimulator()
+            result = simulator.run_backtest(years=args.probabilistic_years)
+            
+            if result is None:
+                print("❌ Failed to run probabilistic backtest - historical data unavailable")
+                return
+            
+            print(result)
+            print(simulator.compare_with_benchmark(result))
+            return
+        except Exception as e:
+            print(f"❌ Unexpected error running probabilistic backtest: {e}")
+            import traceback
+            traceback.print_exc()
+            return
+    
+    # If --probabilistic-robustness flag, run robustness validation and exit
+    if args.probabilistic_robustness:
+        print("🔬 Starting probabilistic engine robustness validation...")
+        print(f"Rolling {args.robustness_window}-year windows over {args.robustness_years}-year period")
+        print()
+        try:
+            report = run_robustness_validation(
+                years=args.robustness_years,
+                window=args.robustness_window
+            )
+            
+            if report is None:
+                print("❌ Failed to run robustness validation - insufficient data")
+                return
+            
+            # Report is already printed by the function
+            return
+        except Exception as e:
+            print(f"❌ Unexpected error running robustness validation: {e}")
+            import traceback
+            traceback.print_exc()
+            return
+    
+    # If --multi-asset-backtest flag, run multi-asset allocation and exit
+    if args.multi_asset_backtest:
+        print("🔬 Starting multi-asset allocation backtest (SPY, QQQ, TLT, GLD)...")
+        print(f"Fetching {args.multi_asset_years} years of data (this may take 10-30 seconds)")
+        print()
+        try:
+            simulator = MultiAssetSimulator()
+            result = simulator.run_backtest(years=args.multi_asset_years)
+            
+            if result is None:
+                print("❌ Failed to run multi-asset backtest - historical data unavailable")
+                return
+            
+            print(result)
+            print(simulator.compare_with_spy(result))
+            return
+        except Exception as e:
+            print(f"❌ Unexpected error running multi-asset backtest: {e}")
             import traceback
             traceback.print_exc()
             return
