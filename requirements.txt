@@ -1,0 +1,7 @@
+# Testing
+pytest>=7.4.0
+
+# Market Data (Phase 4)
+yfinance>=0.2.40
+pandas>=2.0.0
+numpy>=1.24.0
